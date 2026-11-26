@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import { AppError } from "../errors";
 import type { Permission } from "./permissions";
 import type { RoleKey } from "./roles";
@@ -25,6 +26,7 @@ export function setCtxResolver(r: Resolver) { resolver = r; }
 
 /** Entry point for every server action / route handler. */
 export async function authorize(perm: Permission): Promise<Ctx> {
+  await connection();
   if (!resolver) throw new Error("No ctx resolver registered");
   const ctx = await resolver();
   if (!ctx) throw new AppError("UNAUTHENTICATED", "Not signed in");

@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import { tick } from "@/modules/ai/scheduler";
 
 export const maxDuration = 120;
@@ -7,6 +8,7 @@ export const maxDuration = 120;
  * Pinged by the GitHub Actions job every 5 minutes, which also keeps a free Render instance from sleeping.
  */
 export async function GET() {
+  await connection();
   const r = await tick();
   return Response.json({ ok: true, ...r }, { headers: { "Cache-Control": "no-store" } });
 }

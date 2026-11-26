@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import { placeDueCalls } from "@/modules/ai/brief";
 import { ringDevices } from "@/modules/ai/push";
 
@@ -9,6 +10,7 @@ export const maxDuration = 300;
  * For exact per-person times, run it hourly: change the schedule to "0 * * * *" on Vercel Pro, or call this URL hourly from any scheduler.
  */
 export async function GET(req: Request) {
+  await connection();
   const secret = process.env.CRON_SECRET;
   if (!secret || req.headers.get("authorization") !== `Bearer ${secret}`) return Response.json({ error: "Unauthorized" }, { status: 401 });
   return Response.json(await placeDueCalls(new Date(), ringDevices));

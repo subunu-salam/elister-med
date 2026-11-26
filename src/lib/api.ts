@@ -1,11 +1,13 @@
 import "server-only";
 import { headers } from "next/headers";
+import { connection } from "next/server";
 import { getAuth, loadCtx } from "@/core/auth";
 import { AppError } from "@/core/errors";
 import type { Ctx } from "@/core/rbac/authorize";
 
 /** Signed-in context plus display name for route handlers. Throws AppError("UNAUTHENTICATED") rather than redirecting. */
 export async function apiCtx(): Promise<Ctx & { name: string }> {
+  await connection();
   const session = await getAuth().api.getSession({ headers: await headers() });
   if (!session?.user) throw new AppError("UNAUTHENTICATED", "Not signed in");
   const ctx = await loadCtx(session.user.id);
@@ -15,6 +17,7 @@ export async function apiCtx(): Promise<Ctx & { name: string }> {
 
 /** Wraps a handler so AppErrors become JSON errors with the right status and nothing else leaks. */
 export async function respond(fn: () => Promise<Response>): Promise<Response> {
+  await connection(); // outside the try so the prerender bail-out is not swallowed
   try {
     return await fn();
   } catch (e) {
