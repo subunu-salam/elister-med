@@ -8,6 +8,7 @@ import type { Ctx } from "@/core/rbac/authorize";
 import { askBrief, canBrief, getFacts } from "@/modules/ai/brief";
 import { geminiKey } from "@/modules/ai/voice-provider";
 import { think } from "./brain";
+import { ensureTwinDemo } from "./demo";
 import { DEPT, DEPTS, type DeptKey, type Metric, type Snapshot, type TwinAnswer } from "./departments";
 
 /**
@@ -183,6 +184,7 @@ function headline(key: DeptKey, ms: Metric[]): string {
 
 export async function deptSnapshot(ctx: Ctx & { name?: string }, key: DeptKey, now = new Date()): Promise<Snapshot> {
   assertDept(ctx, key);
+  await ensureTwinDemo(ctx.orgId);
   const metrics = await metricsFor(ctx, key, now).catch((e) => { console.error("twin", key, e); return [] as Metric[]; });
   return { key, at: now.toISOString(), metrics, headline: headline(key, metrics), alerts: metrics.filter((x) => x.tone === "danger" || x.tone === "warn").length };
 }

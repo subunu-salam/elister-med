@@ -1,6 +1,7 @@
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import { twoFactor } from "better-auth/plugins";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { nextCookies } from "better-auth/next-js";
 import { headers } from "next/headers";
 import { getDbLazy } from "../db/client";
@@ -30,20 +31,42 @@ function build() {
     emailAndPassword: { enabled: true, minPasswordLength: 12, autoSignIn: true },
     // Signed session cookie cached for 5 minutes: pages and API calls stop doing a database round trip for the session on every request.
     session: { expiresIn: 60 * 60 * 8, updateAge: 60 * 15, cookieCache: { enabled: true, maxAge: 5 * 60 } },
-    advanced: {
-      // Vercel and Render put a proxy chain in x-forwarded-for, which better-auth refuses to trust, so every visitor fell into ONE shared
-      // rate-limit bucket ("Too many requests" for everybody after 3 sign-ins in 10 s). Use the single-value client IP headers they set.
-      ipAddress: { ipAddressHeaders: ["x-vercel-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-forwarded-for"] },
-    },
-    rateLimit: {
-      enabled: true,
-      window: 60,
-      max: 300,
-      // per person (IP): 10 sign-in attempts a minute is still brute-force safe; session checks are never throttled
-      customRules: { "/sign-in/*": { window: 60, max: 10 }, "/two-factor/*": { window: 60, max: 10 }, "/get-session": false },
+    // better-auth's own limiter keys on the visitor's IP. Behind Vercel / Render / nginx it often cannot read a trustworthy IP and then
+    // puts EVERY visitor in one shared bucket, so normal sign-ins were refused with "Too many requests". Brute-force protection is
+    // done per account instead (hooks below): 10 wrong passwords in 15 minutes locks that one account for 15 minutes.
+    rateLimit: { enabled: false },
+    hooks: {
+      before: createAuthMiddleware(async (c) => {
+        if (c.path !== "/sign-in/email") return;
+        const email = String((c.body as { email?: unknown } | undefined)?.email ?? "").trim().toLowerCase();
+        if (email && (await failures(email)) >= MAX_FAILS) {
+          throw new APIError("TOO_MANY_REQUESTS", { message: "Too many wrong passwords for this account. Please wait 15 minutes, or ask an administrator to reset it." });
+        }
+      }),
+      after: createAuthMiddleware(async (c) => {
+        if (c.path !== "/sign-in/email") return;
+        const email = String((c.body as { email?: unknown } | undefined)?.email ?? "").trim().toLowerCase();
+        if (!email) return;
+        const r = c.context.returned as { status?: unknown; statusCode?: number } | undefined;
+        const failed = r instanceof APIError || (typeof r?.statusCode === "number" && r.statusCode >= 400) || r instanceof Error;
+        await recordAttempt(email, failed).catch(() => {});
+      }),
     },
     plugins: [twoFactor({ issuer: "Elister Med" }), nextCookies()],
   });
+}
+
+const MAX_FAILS = 10, LOCK_MS = 15 * 60_000;
+type Attempts = { _id: string; fails: Date[] };
+async function failures(email: string): Promise<number> {
+  const row = await (await getDb()).collection<Attempts>("login_attempts").findOne({ _id: email }).catch(() => null);
+  const since = Date.now() - LOCK_MS;
+  return (row?.fails ?? []).filter((d) => new Date(d).getTime() > since).length;
+}
+async function recordAttempt(email: string, failed: boolean) {
+  const c = (await getDb()).collection<Attempts>("login_attempts");
+  if (!failed) { await c.deleteOne({ _id: email }); return; }
+  await c.updateOne({ _id: email }, { $push: { fails: { $each: [new Date()], $slice: -MAX_FAILS } } }, { upsert: true });
 }
 
 type Auth = ReturnType<typeof build>;

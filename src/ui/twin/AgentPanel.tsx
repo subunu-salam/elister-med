@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Loader2, Mic, Send, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowUpRight, Loader2, Mic, Send, Square, Volume2, VolumeX, X } from "lucide-react";
 import { DEPT, type DeptKey, type Snapshot, type TwinAnswer } from "@/modules/twin/departments";
 import { DeptIcon } from "./icons";
 
@@ -19,6 +19,8 @@ export function AgentPanel({ dept, snap, onClose }: { dept: DeptKey; snap?: Snap
   const [busy, setBusy] = useState(false);
   const [voice, setVoice] = useState(false);
   const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const pending = useRef<AbortController | null>(null);
   const [live, setLive] = useState<Snapshot | undefined>(snap);
   const end = useRef<HTMLDivElement>(null);
   const rec = useRef<SR | null>(null);
@@ -39,33 +41,51 @@ export function AgentPanel({ dept, snap, onClose }: { dept: DeptKey; snap?: Snap
     s.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = "en-GB"; u.rate = 1.02;
+    u.onstart = () => setSpeaking(true);
+    u.onend = () => setSpeaking(false);
+    u.onerror = () => setSpeaking(false);
     const v = s.getVoices().find((x) => /en-(GB|US)/.test(x.lang) && /female|samantha|google uk english female|serena|libby/i.test(x.name)) ?? s.getVoices().find((x) => x.lang.startsWith("en"));
     if (v) u.voice = v;
     s.speak(u);
   }
 
+  /** Stop the agent: silence it and drop any answer still on its way, so the person can talk again straight away. */
+  function interrupt() {
+    window.speechSynthesis?.cancel();
+    setSpeaking(false);
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+  }
+
   async function ask(text: string, spoken = false) {
     const t = text.trim();
-    if (!t || busy) return;
+    if (!t) return;
+    interrupt();
+    const ac = new AbortController();
+    pending.current = ac;
     const history = msgs.map((m) => ({ role: m.role, text: m.text }));
     setMsgs((m) => [...m, { role: "user", text: t }]);
     setQ(""); setBusy(true);
     try {
-      const r = await fetch(`/api/twin/${dept}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ q: t, agent, history }) });
+      const r = await fetch(`/api/twin/${dept}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ q: t, agent, history }), signal: ac.signal });
       const j = (await r.json()) as TwinAnswer & { error?: string };
       const text2 = r.ok ? j.answer : j.error ?? "Something went wrong";
+      if (ac.signal.aborted) return;
       setMsgs((m) => [...m, { role: "agent", text: text2, agent: j.agent ?? a.name, source: r.ok ? j.source : "none" }]);
       if (voice || spoken) speak(text2);
     } catch {
+      if (ac.signal.aborted) return; // interrupted on purpose
       setMsgs((m) => [...m, { role: "agent", text: "I couldn't reach Elister just now. Check the connection and try again.", agent: a.name, source: "none" }]);
-    } finally { setBusy(false); }
+    } finally { if (pending.current === ac) { pending.current = null; setBusy(false); } }
   }
 
   function listen() {
     const W = window as unknown as { SpeechRecognition?: new () => SR; webkitSpeechRecognition?: new () => SR };
     const Ctor = W.SpeechRecognition ?? W.webkitSpeechRecognition;
     if (!Ctor) { setMsgs((m) => [...m, { role: "agent", text: "Voice input needs Chrome, Edge or Safari. You can type your question instead.", agent: a.name, source: "none" }]); return; }
-    if (listening) { rec.current?.stop(); return; }
+    if (listening) { rec.current?.stop(); return; } // tap again while listening = done talking, send it
+    interrupt(); // tap while the agent is talking or thinking = stop it and listen
     const r = new Ctor();
     r.lang = "en-US"; r.interimResults = true; r.continuous = false;
     let said = "";
@@ -128,7 +148,8 @@ export function AgentPanel({ dept, snap, onClose }: { dept: DeptKey; snap?: Snap
             </div>
           </div>
         ))}
-        {busy && <div className="flex items-center gap-2 pl-10 text-xs text-[#5f7488]"><Loader2 className="size-3.5 animate-spin" />{a.name} is checking the live figures…</div>}
+        {busy && <div className="flex items-center gap-2 pl-10 text-xs text-[#5f7488]"><Loader2 className="size-3.5 animate-spin" />{a.name} is checking the live figures… <button onClick={interrupt} className="text-[#0a7ba5] hover:underline">Stop</button></div>}
+        {speaking && <div className="flex items-center gap-2 pl-10 text-xs text-[#0a7ba5]"><Volume2 className="size-3.5" />{a.name} is speaking · tap the mic to interrupt</div>}
         <div ref={end} />
       </div>
 
@@ -139,10 +160,10 @@ export function AgentPanel({ dept, snap, onClose }: { dept: DeptKey; snap?: Snap
           </div>
         )}
         <form onSubmit={(e) => { e.preventDefault(); ask(q); }} className="flex items-center gap-2">
-          <button type="button" onClick={listen} className={`grid size-10 shrink-0 place-items-center rounded-full transition ${listening ? "twin-listen bg-[#c23a2b] text-white" : "bg-[#e1eff7] text-[#0b3558] hover:bg-[#cfe5f2]"}`} aria-label={listening ? "Stop listening" : "Ask by voice"}><Mic className="size-4.5" /></button>
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={listening ? "Listening…" : `Ask ${a.name}…`} className="h-10 min-w-0 flex-1 rounded-full border border-[#d6e2ec] bg-[#f6f9fc] px-4 text-sm text-[#0c2238] outline-none transition focus:border-[#0a7ba5] focus:bg-white" />
+          <button type="button" onClick={listen} title={listening ? "Tap when you've finished speaking" : speaking || busy ? "Stop the agent and speak" : "Ask by voice"} className={`grid size-10 shrink-0 place-items-center rounded-full transition ${listening ? "twin-listen bg-[#c23a2b] text-white" : speaking ? "bg-[#0a7ba5] text-white ring-4 ring-[#0a7ba5]/20" : "bg-[#e1eff7] text-[#0b3558] hover:bg-[#cfe5f2]"}`} aria-label={listening ? "Finish speaking" : speaking || busy ? "Stop the agent and speak" : "Ask by voice"}>{speaking ? <Square className="size-3.5 fill-current" /> : <Mic className="size-4.5" />}</button>
+          <input value={q} onChange={(e) => { setQ(e.target.value); if (speaking) interrupt(); }} placeholder={listening ? "Listening…" : `Ask ${a.name}…`} className="h-10 min-w-0 flex-1 rounded-full border border-[#d6e2ec] bg-[#f6f9fc] px-4 text-sm text-[#0c2238] outline-none transition focus:border-[#0a7ba5] focus:bg-white" />
           <button type="button" onClick={() => { setVoice((v) => !v); window.speechSynthesis?.cancel(); }} className="grid size-10 shrink-0 place-items-center rounded-full text-[#5f7488] transition hover:bg-[#f0f4f8]" aria-label={voice ? "Turn spoken replies off" : "Speak replies"} title={voice ? "Spoken replies on" : "Spoken replies off"}>{voice ? <Volume2 className="size-4.5 text-[#0a7ba5]" /> : <VolumeX className="size-4.5" />}</button>
-          <button disabled={!q.trim() || busy} className="grid size-10 shrink-0 place-items-center rounded-full bg-[#0b3558] text-white transition hover:bg-[#0a7ba5] disabled:opacity-40" aria-label="Send"><Send className="size-4" /></button>
+          <button disabled={!q.trim()} className="grid size-10 shrink-0 place-items-center rounded-full bg-[#0b3558] text-white transition hover:bg-[#0a7ba5] disabled:opacity-40" aria-label="Send"><Send className="size-4" /></button>
         </form>
         <div className="mt-2 flex items-center justify-between text-[11px] text-[#5f7488]">
           <span>Aggregate figures only · no clinical advice</span>
