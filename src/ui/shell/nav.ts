@@ -6,6 +6,7 @@ export type NavItem = { href: string; labelKey: string; perm: Permission; portal
 /** Hiding items is cosmetic. Every page and action still authorizes server-side. */
 export const NAV: NavItem[] = [
   { href: "/dashboard", labelKey: "nav.dashboard", perm: "dashboard:view", icon: "dash" },
+  { href: "/twin", labelKey: "nav.twin", perm: "dashboard:view", icon: "twin" },
   { href: "/ai/brief", labelKey: "nav.brief", perm: "ai:view", icon: "ai" },
   { href: "/ai/schedule", labelKey: "nav.callSchedule", perm: "ai:view", icon: "cal" },
   { href: "/patients", labelKey: "nav.patients", perm: "patients:view", icon: "users" },
