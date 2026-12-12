@@ -19,15 +19,15 @@ export default function LoginPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const router = useRouter();
-  const done = () => { router.push("/dashboard"); router.refresh(); };
+  const done = () => router.replace("/dashboard"); // one navigation: push + refresh rendered the dashboard twice
 
   async function onCredentials(fd: FormData) {
+    if (busy) return;
     setBusy(true); setError("");
     const res = await authClient.signIn.email({ email: String(fd.get("email")), password: String(fd.get("password")) });
-    setBusy(false);
-    if (res.error) return setError(res.error.message ?? "Sign-in failed");
-    if ((res.data as { twoFactorRedirect?: boolean } | null)?.twoFactorRedirect) return setStep("totp");
-    done();
+    if (res.error) { setBusy(false); return setError((res.error as { status?: number }).status === 429 ? "Too many sign-in attempts. Please wait a minute and try again." : res.error.message ?? "Sign-in failed"); }
+    if ((res.data as { twoFactorRedirect?: boolean } | null)?.twoFactorRedirect) { setBusy(false); return setStep("totp"); }
+    done(); // keep the button disabled ("Signing in…") until the dashboard has loaded
   }
   async function onTotp(fd: FormData) {
     setBusy(true); setError("");

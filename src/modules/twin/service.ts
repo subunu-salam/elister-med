@@ -7,6 +7,7 @@ import { AppError } from "@/core/errors";
 import type { Ctx } from "@/core/rbac/authorize";
 import { askBrief, canBrief, getFacts } from "@/modules/ai/brief";
 import { geminiKey } from "@/modules/ai/voice-provider";
+import { think } from "./brain";
 import { DEPT, DEPTS, type DeptKey, type Metric, type Snapshot, type TwinAnswer } from "./departments";
 
 /**
@@ -144,7 +145,7 @@ async function metricsFor(ctx: Ctx & { name?: string }, key: DeptKey, now: Date)
       const [enquiries, converted, followUps, complaints, feedback] = await Promise.all([
         c("enquiries", { status: { $in: ["new", "contacted"] } }), c("enquiries", { status: "converted" }),
         c("follow_ups", { status: "open", dueAt: { $lt: end } }), c("complaints", { status: { $in: ["open", "investigating"] } }),
-        c("feedback", { createdAt: { $gte: new Date(now.getTime() - 30 * DAY) } }),
+        c("feedback", { at: { $gte: new Date(now.getTime() - 30 * DAY) } }),
       ]);
       return [m("enquiries", "Open enquiries", enquiries), m("converted", "Enquiries converted", converted, "ok"), m("followUps", "Follow-ups due", followUps, warnIf(followUps, 10)), m("complaints", "Complaints open", complaints, dangerIf(complaints)), m("feedback", "Feedback this month", feedback)];
     }
@@ -218,19 +219,21 @@ function ruleAnswer(key: DeptKey, q: string, snap: Snapshot): string | null {
   return `${plainLabel(x.label)}: ${fmt(x)}${x.label.endsWith("%") ? "%" : ""}.${x.tone === "danger" ? " This needs attention now." : x.tone === "warn" ? " Worth a look." : ""}`;
 }
 
-async function modelAnswer(key: DeptKey, agentName: string, q: string, snap: Snapshot, history: { role: "user" | "agent"; text: string }[]): Promise<string | null> {
+async function modelAnswer(key: DeptKey, agentName: string, q: string, snap: Snapshot, history: { role: "user" | "agent"; text: string }[], computed: { answer: string; facts: Record<string, unknown>[] }): Promise<string | null> {
+  // Only aggregate figures are sent (never patient data). ELISTER_TWIN_MODEL=0 keeps the agents fully on-premise.
   const k = geminiKey();
-  if (!k || process.env.ELISTER_VOICE_EXTERNAL !== "1") return null;
+  if (!k || process.env.ELISTER_TWIN_MODEL === "0") return null;
   const d = DEPT[key];
   const sys = [
     `You are "${agentName}", an AI agent in the ${d.name} department of Elister Med, a UAE medical clinic. You look after ${d.scope}.`,
-    "Answer ONLY from the JSON figures given. If they do not hold the answer, say so plainly and say what you can answer instead.",
+    "You are talking to the clinic's owner or a manager. Answer exactly what they asked, in a natural conversational way, not a template.",
+    "Use ONLY the figures given (live department figures, and figures computed for this exact question). If they do not hold the answer, say so plainly and suggest a close question you can answer.",
     "Never give medical advice, never diagnose, never invent numbers. Amounts are in UAE dirhams (AED).",
     "Reply in plain English in at most three short sentences; it may be read aloud.",
   ].join(" ");
   const contents = [
     ...history.slice(-6).map((h) => ({ role: h.role === "user" ? "user" : "model", parts: [{ text: h.text }] })),
-    { role: "user", parts: [{ text: `Figures:\n${JSON.stringify(snap.metrics)}\n\nQuestion: ${q}` }] },
+    { role: "user", parts: [{ text: `Live department figures:\n${JSON.stringify(snap.metrics)}\n\nComputed for this question:\n${JSON.stringify(computed.facts)}\n${computed.answer ? `Draft answer: ${computed.answer}\n` : ""}\nQuestion: ${q}` }] },
   ];
   try {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${process.env.GEMINI_TEXT_MODEL || "gemini-2.5-flash"}:generateContent`, {
@@ -252,17 +255,19 @@ export async function askDept(ctx: Ctx & { name?: string }, key: DeptKey, agentI
   const agent = d.agents.find((a) => a.id === agentId) ?? d.agents[0];
   const snap = await deptSnapshot(ctx, key);
 
-  const model = await modelAnswer(key, agent.name, q, snap, history);
+  const brain = await think(ctx, key, q).catch((e) => { console.error("twin brain", e); return { handled: false, answer: "", facts: [] }; });
+
+  const model = await modelAnswer(key, agent.name, q, snap, history, brain);
   if (model) return { answer: model, source: "model", agent: agent.name };
+  if (brain.handled) return { answer: brain.answer, source: "figures", agent: agent.name };
 
-  const rule = ruleAnswer(key, q, snap);
-  if (rule) return { answer: rule, source: "figures", agent: agent.name };
-
-  // Money questions the department figures do not cover go to the personal assistant, which also reads the books.
-  if ((key === "finance" || key === "revenue") && canBrief(ctx)) {
+  // Money questions the engine does not cover go to the personal assistant, which also reads the books.
+  if (canBrief(ctx)) {
     const b = await askBrief(ctx, q, "en").catch(() => null);
     if (b?.handled) return { answer: b.answer.replace(/\s*Anything else\?$/, ""), source: "books", agent: agent.name };
   }
+  const rule = ruleAnswer(key, q, snap);
+  if (rule) return { answer: rule, source: "figures", agent: agent.name };
   const examples = d.prompts.slice(0, 2).map((p) => `"${p}"`).join(" or ");
-  return { answer: `I look after ${d.scope}. I don't have a figure for that yet. Try ${examples}.`, source: "none", agent: agent.name };
+  return { answer: `I couldn't match that to the clinic's data. I can answer about ${d.scope}, and clinic-wide figures like revenue, profit, patients seen, bookings, claims and stock, for any period (today, yesterday, last 7 days, last month). For example ${examples}.`, source: "none", agent: agent.name };
 }

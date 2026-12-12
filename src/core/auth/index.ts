@@ -28,7 +28,20 @@ function build() {
     secret: process.env.AUTH_SECRET,
     trustedOrigins: trustedOrigins(),
     emailAndPassword: { enabled: true, minPasswordLength: 12, autoSignIn: true },
-    session: { expiresIn: 60 * 60 * 8, updateAge: 60 * 15, cookieCache: { enabled: false } },
+    // Signed session cookie cached for 5 minutes: pages and API calls stop doing a database round trip for the session on every request.
+    session: { expiresIn: 60 * 60 * 8, updateAge: 60 * 15, cookieCache: { enabled: true, maxAge: 5 * 60 } },
+    advanced: {
+      // Vercel and Render put a proxy chain in x-forwarded-for, which better-auth refuses to trust, so every visitor fell into ONE shared
+      // rate-limit bucket ("Too many requests" for everybody after 3 sign-ins in 10 s). Use the single-value client IP headers they set.
+      ipAddress: { ipAddressHeaders: ["x-vercel-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-forwarded-for"] },
+    },
+    rateLimit: {
+      enabled: true,
+      window: 60,
+      max: 300,
+      // per person (IP): 10 sign-in attempts a minute is still brute-force safe; session checks are never throttled
+      customRules: { "/sign-in/*": { window: 60, max: 10 }, "/two-factor/*": { window: 60, max: 10 }, "/get-session": false },
+    },
     plugins: [twoFactor({ issuer: "Elister Med" }), nextCookies()],
   });
 }
